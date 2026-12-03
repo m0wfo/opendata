@@ -6,13 +6,14 @@
 use futures::StreamExt;
 use slatedb::object_store::{ObjectStore, ObjectStoreExt, path::Path};
 
-use super::config::{SlateDbStorageConfig, StorageConfig};
+use super::config::{FjallStorageConfig, SlateDbStorageConfig, StorageConfig};
 use super::factory::create_object_store;
 use super::{StorageError, StorageResult};
 
 /// Deletes all data for the given storage configuration.
 ///
 /// For SlateDB storage, this deletes all objects under the configured path prefix.
+/// For Fjall storage, this removes the database directory.
 /// For InMemory storage, this is a no-op (memory is released when storage is dropped).
 ///
 /// Call this after the storage/database has been closed.
@@ -23,6 +24,21 @@ pub async fn delete(config: &StorageConfig) -> StorageResult<()> {
             Ok(())
         }
         StorageConfig::SlateDb(slate_config) => delete_slatedb(slate_config).await,
+        StorageConfig::Fjall(fjall_config) => delete_fjall(fjall_config).await,
+    }
+}
+
+/// Removes a Fjall database directory. A missing directory is not an error.
+///
+/// Call this after every handle on the database has been dropped.
+pub async fn delete_fjall(config: &FjallStorageConfig) -> StorageResult<()> {
+    match tokio::fs::remove_dir_all(&config.path).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(StorageError::Storage(format!(
+            "Failed to delete Fjall directory {}: {}",
+            config.path, e
+        ))),
     }
 }
 

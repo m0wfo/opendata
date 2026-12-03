@@ -47,7 +47,7 @@ impl StoredValue {
 }
 
 /// Computes the absolute expiration timestamp from TTL options.
-fn compute_expire_ts(now: i64, ttl: Ttl, default_ttl: Option<u64>) -> Option<i64> {
+pub(crate) fn compute_expire_ts(now: i64, ttl: Ttl, default_ttl: Option<u64>) -> Option<i64> {
     match ttl {
         Ttl::Default => default_ttl.map(|ms| now + ms as i64),
         Ttl::NoExpiry => None,

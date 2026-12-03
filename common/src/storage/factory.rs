@@ -1,11 +1,14 @@
 //! Storage factory for creating storage instances from configuration.
 //!
 //! This module provides factory functions for creating storage backends
-//! based on configuration, supporting both InMemory and SlateDB backends.
+//! based on configuration, supporting InMemory, SlateDB and Fjall backends.
 
 use std::sync::Arc;
 
-use super::config::{BlockCacheConfig, ObjectStoreConfig, SlateDbStorageConfig, StorageConfig};
+use super::config::{
+    BlockCacheConfig, FjallStorageConfig, ObjectStoreConfig, SlateDbStorageConfig, StorageConfig,
+};
+use super::fjall::{FjallStorage, FjallStorageReader};
 use super::in_memory::InMemoryStorage;
 use super::metrics_recorder::{MetricsRsRecorder, MixtricsBridge as MetricsRsRegistry};
 use super::slate::{SlateDbStorage, SlateDbStorageReader};
@@ -63,6 +66,7 @@ enum StorageBuilderInner {
         /// serve the count path from the same path/object store/cache.
         sst_reader: SstReader,
     },
+    Fjall(FjallStorageConfig),
 }
 
 impl StorageBuilder {
@@ -101,6 +105,7 @@ impl StorageBuilder {
                     sst_reader,
                 }
             }
+            StorageConfig::Fjall(fjall_config) => StorageBuilderInner::Fjall(fjall_config.clone()),
         };
         Ok(Self {
             inner,
@@ -121,7 +126,7 @@ impl StorageBuilder {
     /// Use `db.with_db_cache(...)` inside the closure to override the
     /// config-driven block cache.
     ///
-    /// For InMemory storage this is a no-op.
+    /// For InMemory and Fjall storage this is a no-op.
     pub fn map_slatedb(mut self, f: impl FnOnce(DbBuilder<String>) -> DbBuilder<String>) -> Self {
         if let StorageBuilderInner::SlateDb {
             db_builder,
@@ -170,6 +175,16 @@ impl StorageBuilder {
                 Ok(Arc::new(
                     SlateDbStorage::new(Arc::new(db)).with_sst_reader(sst_reader),
                 ))
+            }
+            StorageBuilderInner::Fjall(config) => {
+                // Filter policies and the segment extractor configure SlateDB's
+                // SST filters; Fjall has no equivalent, and they only affect
+                // read performance, so they are ignored.
+                let mut storage = FjallStorage::open(&config).await?;
+                if let Some(op) = self.semantics.merge_operator {
+                    storage = storage.with_merge_operator(op);
+                }
+                Ok(Arc::new(storage))
             }
         }
     }
@@ -296,7 +311,8 @@ pub fn new_slatedb_compactor_builder(
     config: &StorageConfig,
 ) -> StorageResult<Option<CompactorBuilder<String>>> {
     match config {
-        StorageConfig::InMemory => Ok(None),
+        // Fjall compacts on its own background threads.
+        StorageConfig::InMemory | StorageConfig::Fjall(_) => Ok(None),
         StorageConfig::SlateDb(slate_config) => {
             let object_store = create_object_store(&slate_config.object_store)?;
             let settings = load_slatedb_settings(slate_config)?;
@@ -431,6 +447,11 @@ pub async fn create_storage_read(
             Ok(Arc::new(
                 SlateDbStorageReader::new(Arc::new(reader)).with_sst_reader(sst_reader),
             ))
+        }
+        StorageConfig::Fjall(fjall_config) => {
+            // Fjall locks its directory, so the reader shares the in-process
+            // writer's instance (or opens the database itself if none is open).
+            Ok(Arc::new(FjallStorageReader::open(fjall_config).await?))
         }
     }
 }
@@ -948,5 +969,81 @@ mod tests {
         // then - a compactor builder is produced for consumers to configure and
         // install via `StorageBuilder::map_slatedb`.
         assert!(builder.is_some());
+    }
+
+    /// Appends operands onto the existing value.
+    struct AppendMergeOperator;
+
+    impl MergeOperator for AppendMergeOperator {
+        fn merge_batch(
+            &self,
+            _key: &bytes::Bytes,
+            existing_value: Option<bytes::Bytes>,
+            operands: &[bytes::Bytes],
+        ) -> bytes::Bytes {
+            let mut result = existing_value.unwrap_or_default().to_vec();
+            for operand in operands {
+                result.extend_from_slice(operand);
+            }
+            result.into()
+        }
+    }
+
+    fn fjall_config(dir: &std::path::Path) -> StorageConfig {
+        StorageConfig::Fjall(FjallStorageConfig {
+            path: dir.join("fjall").to_string_lossy().into_owned(),
+            ..FjallStorageConfig::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn should_build_fjall_storage_with_merge_operator_and_reader() {
+        // given
+        let tmp = tempfile::tempdir().unwrap();
+        let config = fjall_config(tmp.path());
+        let storage = StorageBuilder::new(&config)
+            .await
+            .unwrap()
+            .with_semantics(
+                StorageSemantics::new().with_merge_operator(Arc::new(AppendMergeOperator)),
+            )
+            .build()
+            .await
+            .unwrap();
+
+        // when
+        storage
+            .put(vec![crate::Record::new("k".into(), "a".into()).into()])
+            .await
+            .unwrap();
+        storage
+            .merge(vec![crate::Record::new("k".into(), "b".into()).into()])
+            .await
+            .unwrap();
+        let reader = create_storage_read(
+            &config,
+            StorageReaderRuntime::new(),
+            StorageSemantics::new(),
+            slatedb::config::DbReaderOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        // then
+        let value = reader.get("k".into()).await.unwrap().unwrap().value;
+        assert_eq!(value, bytes::Bytes::from("ab"));
+        storage.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_slatedb_compactor_builder_should_be_none_for_fjall() {
+        // given
+        let tmp = tempfile::tempdir().unwrap();
+
+        // when
+        let builder = new_slatedb_compactor_builder(&fjall_config(tmp.path())).unwrap();
+
+        // then
+        assert!(builder.is_none());
     }
 }

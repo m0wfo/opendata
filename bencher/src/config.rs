@@ -40,12 +40,12 @@ pub struct DataConfig {
 impl DataConfig {
     /// The benchmark data storage as a TimeSeries SlateDB config.
     ///
-    /// TimeSeries is SlateDB-only, so an `InMemory` data config maps to SlateDB
-    /// over an in-memory object store.
+    /// TimeSeries is SlateDB-only, so an `InMemory` or `Fjall` data config maps
+    /// to SlateDB over an in-memory object store.
     pub fn to_slatedb_config(&self) -> SlateDbStorageConfig {
         match &self.storage {
             StorageConfig::SlateDb(config) => config.clone(),
-            StorageConfig::InMemory => SlateDbStorageConfig {
+            StorageConfig::InMemory | StorageConfig::Fjall(_) => SlateDbStorageConfig {
                 path: "bench-data".to_string(),
                 object_store: ObjectStoreConfig::InMemory,
                 settings_path: None,

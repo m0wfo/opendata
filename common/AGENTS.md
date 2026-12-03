@@ -26,9 +26,10 @@ Shared encoding/decoding patterns used across all databases:
 
 | Module | Description |
 |--------|-------------|
-| `mod.rs` | `Storage` trait wrapping SlateDB operations |
+| `mod.rs` | Backend-neutral `Storage` trait (SlateDB, Fjall, in-memory) |
 | `config.rs` | `StorageConfig` for backend configuration |
 | `slate.rs` | SlateDB implementation of Storage trait |
+| `fjall.rs` | Fjall (embedded local-disk LSM) implementation of Storage trait |
 | `in_memory.rs` | In-memory implementation for testing |
 | `loader.rs` | Record loading utilities |
 | `factory.rs` | Storage factory for creating backends |

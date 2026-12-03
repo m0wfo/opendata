@@ -23,7 +23,7 @@ All databases follow these patterns (see RFCs in each crate's `rfcs/` directory)
 2. **Value encoding**: Little-endian for performance on common architectures
 3. **Common types**: `Utf8`, `Array<T>`, `FixedElementArray<T>`, `TerminatedBytes`, `RoaringBitmap/Treemap`
 4. **Sequence allocation**: Block-based `SeqBlock` for crash-safe ID generation (see `common/src/sequence.rs`)
-5. **Storage abstraction**: `Storage` trait in common wraps SlateDB with merge operators
+5. **Storage abstraction**: `Storage` trait in common wraps SlateDB with merge operators; an embedded [Fjall](https://github.com/fjall-rs/fjall) backend (`StorageConfig::Fjall`) is also available for local-disk deployments
 
 ## Development
 

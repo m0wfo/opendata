@@ -1,5 +1,6 @@
 pub mod config;
 pub mod factory;
+pub mod fjall;
 pub mod in_memory;
 pub mod loader;
 pub mod metrics_recorder;

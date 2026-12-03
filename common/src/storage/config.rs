@@ -1,7 +1,7 @@
 //! Storage configuration types.
 //!
 //! This module provides configuration structures for different storage backends,
-//! allowing services to configure storage type (InMemory or SlateDB) via config files
+//! allowing services to configure storage type (InMemory, SlateDB or Fjall) via config files
 //! or environment variables.
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 pub enum StorageConfig {
     InMemory,
     SlateDb(SlateDbStorageConfig),
+    /// Embedded, local-disk LSM storage backed by [Fjall](https://github.com/fjall-rs/fjall).
+    Fjall(FjallStorageConfig),
 }
 
 impl Default for StorageConfig {
@@ -184,6 +186,60 @@ impl StorageConfig {
                 block_cache: config.block_cache.clone(),
                 meta_cache: config.meta_cache.clone(),
             }),
+            StorageConfig::Fjall(config) => StorageConfig::Fjall(FjallStorageConfig {
+                path: format!("{}/{}", config.path, suffix),
+                ..config.clone()
+            }),
+        }
+    }
+}
+
+/// Fjall-specific configuration.
+///
+/// Fjall is an embedded LSM-tree key-value store that keeps its data in a
+/// local directory. Unlike SlateDB it has no object-store tier, no
+/// checkpoints, and no separate compactor process: flushes and compactions
+/// run on Fjall's own background threads.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FjallStorageConfig {
+    /// Local directory holding the Fjall database. Created if missing.
+    pub path: String,
+
+    /// Block cache capacity in bytes. When absent, Fjall's default is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_size_bytes: Option<u64>,
+
+    /// Size in bytes at which the memtable is sealed and flushed to disk.
+    /// When absent, Fjall's default (64 MiB) is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_memtable_size_bytes: Option<u64>,
+
+    /// How often, in milliseconds, the journal is fsynced in the background so
+    /// the durable watermark (see `Storage::subscribe_durable`) advances
+    /// without an explicit flush. `0` disables background fsync; durability
+    /// then only advances on `flush` or `await_durable` writes.
+    /// Default: 100 ms (matching SlateDB's default flush interval).
+    #[serde(default = "default_fjall_fsync_interval_ms")]
+    pub fsync_interval_ms: u64,
+
+    /// TTL in milliseconds applied to records written with `Ttl::Default`.
+    /// When absent, such records never expire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ttl_ms: Option<u64>,
+}
+
+fn default_fjall_fsync_interval_ms() -> u64 {
+    100
+}
+
+impl Default for FjallStorageConfig {
+    fn default() -> Self {
+        Self {
+            path: "data".to_string(),
+            cache_size_bytes: None,
+            max_memtable_size_bytes: None,
+            fsync_interval_ms: default_fjall_fsync_interval_ms(),
+            default_ttl_ms: None,
         }
     }
 }
@@ -242,6 +298,78 @@ mod tests {
             }
             _ => panic!("Expected SlateDb config as default"),
         }
+    }
+
+    #[test]
+    fn should_deserialize_fjall_config_with_defaults() {
+        // given
+        let yaml = r#"
+type: Fjall
+path: /var/lib/opendata
+"#;
+
+        // when
+        let config: StorageConfig = serde_yaml::from_str(yaml).unwrap();
+
+        // then
+        assert_eq!(
+            config,
+            StorageConfig::Fjall(FjallStorageConfig {
+                path: "/var/lib/opendata".to_string(),
+                ..FjallStorageConfig::default()
+            })
+        );
+    }
+
+    #[test]
+    fn should_deserialize_fjall_config_with_all_options() {
+        // given
+        let yaml = r#"
+type: Fjall
+path: /var/lib/opendata
+cache_size_bytes: 1048576
+max_memtable_size_bytes: 2097152
+fsync_interval_ms: 0
+default_ttl_ms: 60000
+"#;
+
+        // when
+        let config: StorageConfig = serde_yaml::from_str(yaml).unwrap();
+
+        // then
+        assert_eq!(
+            config,
+            StorageConfig::Fjall(FjallStorageConfig {
+                path: "/var/lib/opendata".to_string(),
+                cache_size_bytes: Some(1_048_576),
+                max_memtable_size_bytes: Some(2_097_152),
+                fsync_interval_ms: 0,
+                default_ttl_ms: Some(60_000),
+            })
+        );
+    }
+
+    #[test]
+    fn should_append_path_suffix_for_fjall_config() {
+        // given
+        let config = StorageConfig::Fjall(FjallStorageConfig {
+            path: "data".to_string(),
+            default_ttl_ms: Some(5),
+            ..FjallStorageConfig::default()
+        });
+
+        // when
+        let suffixed = config.with_path_suffix("0");
+
+        // then
+        assert_eq!(
+            suffixed,
+            StorageConfig::Fjall(FjallStorageConfig {
+                path: "data/0".to_string(),
+                default_ttl_ms: Some(5),
+                ..FjallStorageConfig::default()
+            })
+        );
     }
 
     #[test]
